@@ -10,8 +10,14 @@ use crate::version::Version;
 use regex::Regex;
 use std::fmt;
 use std::str::FromStr;
+use std::sync::OnceLock;
 
-const CC_REGEX: &str = r"^https?://(www\.)?creativecommons\.org/(licenses|publicdomain)/(?P<rights>[^/]+)/(?P<version>[^/]+)/?$";
+const CC_REGEX: &str = r"(?i)^https?://(www\.)?creativecommons\.org/(licenses|publicdomain)/(?P<rights>[^/?#]+)/(?P<version>[^/?#]+)/?([?#].*)?$";
+
+fn cc_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(CC_REGEX).unwrap())
+}
 
 #[derive(Debug, PartialEq)]
 pub struct License {
@@ -36,16 +42,15 @@ impl License {
     /// # run().unwrap();
     /// ```
     pub fn from_url(url: &str) -> Result<Self, ParseError> {
-        let re = Regex::new(CC_REGEX).unwrap();
-        let captures = re.captures(url).ok_or(ParseError::InvalidUrl)?;
+        let captures = cc_regex().captures(url).ok_or(ParseError::InvalidUrl)?;
         let rights = captures
             .name("rights")
             .ok_or(ParseError::InvalidUrl)
-            .and_then(|r| Rights::from_str(r.as_str()))?;
+            .and_then(|r| Rights::from_str(&r.as_str().to_lowercase()))?;
         let version = captures
             .name("version")
             .ok_or(ParseError::InvalidUrl)
-            .and_then(|v| Version::from_str(v.as_str()))?;
+            .and_then(|v| Version::from_str(&v.as_str().to_lowercase()))?;
 
         let license = License { rights, version };
         license.check()?;
@@ -371,12 +376,29 @@ mod tests {
     }
 
     #[test]
+    fn url_matching_ignores_case_query_and_fragment() {
+        for url in [
+            "HTTPS://CreativeCommons.org/licenses/BY/4.0/",
+            "https://creativecommons.org/licenses/by/4.0/?ref=chooser-v1",
+            "https://creativecommons.org/licenses/by/4.0#section",
+            "http://www.creativecommons.org/licenses/by-nc/4.0",
+        ] {
+            assert!(License::is_open_url(url), "{url}");
+        }
+        let license =
+            License::from_url("HTTPS://creativecommons.org/licenses/By-Sa/4.0/?x=1").unwrap();
+        assert_eq!(license.short(), "CC BY-SA 4.0");
+    }
+
+    #[test]
     fn unrecognised_urls_are_not_open() {
         for url in [
             "",
             "https://example.org/licence",
             "https://creativecommons.org/licenses/by/9.9/",
             "https://creativecommons.org/publicdomain/zero/4.0/",
+            "https://creativecommons.org/licenses/by/4.0/extra",
+            "https://creativecommons.org.evil.example/licenses/by/4.0/",
         ] {
             assert!(!License::is_open_url(url), "{url}");
         }
