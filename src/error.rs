@@ -29,5 +29,8 @@ errors! {
     InvalidUrl => "Invalid URL",
     InvalidRights => "Invalid rights string",
     InvalidVersion => "Invalid version string",
-    InvalidPublicDomainVersion => "The version of CC0 licenses must be 1.0",
+    InvalidJurisdiction => "Invalid jurisdiction for this license and version",
+    InvalidPublicDomainVersion => "The version of public domain tools must be 1.0",
+    InvalidPublicDomainPath => "Public domain tools and licenses use different URL paths",
+    MissingJurisdiction => "This license version was only published for specific jurisdictions",
 }

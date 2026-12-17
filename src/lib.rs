@@ -1,9 +1,11 @@
 mod error;
+mod jurisdiction;
 mod nomenclature;
 mod rights;
 mod version;
 
 pub use crate::error::ParseError;
+use crate::jurisdiction::Jurisdiction;
 use crate::nomenclature::Nomenclature;
 use crate::rights::Rights;
 use crate::version::Version;
@@ -12,7 +14,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::sync::OnceLock;
 
-const CC_REGEX: &str = r"(?i)^https?://(www\.)?creativecommons\.org/(licenses|publicdomain)/(?P<rights>[^/?#]+)/(?P<version>[^/?#]+)/?([?#].*)?$";
+const CC_REGEX: &str = r"(?i)^https?://(www\.)?creativecommons\.org/(?P<path>licenses|publicdomain)/(?P<rights>[^/?#]+)/(?P<version>[^/?#]+)(/(?P<jurisdiction>[^/?#]+))?/?([?#].*)?$";
 
 fn cc_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -23,6 +25,7 @@ fn cc_regex() -> &'static Regex {
 pub struct License {
     rights: Rights,
     version: Version,
+    jurisdiction: Option<Jurisdiction>,
 }
 
 impl License {
@@ -52,9 +55,88 @@ impl License {
             .ok_or(ParseError::InvalidUrl)
             .and_then(|v| Version::from_str(&v.as_str().to_lowercase()))?;
 
-        let license = License { rights, version };
-        license.check()?;
-        Ok(license)
+        let public_domain_path = captures
+            .name("path")
+            .is_some_and(|p| p.as_str().eq_ignore_ascii_case("publicdomain"));
+        if public_domain_path != rights.is_public_domain_tool() {
+            return Err(ParseError::InvalidPublicDomainPath);
+        }
+        if rights.is_public_domain_tool() && version != Version::One {
+            return Err(ParseError::InvalidPublicDomainVersion);
+        }
+        let jurisdiction = match captures.name("jurisdiction") {
+            Some(code) => Some(Jurisdiction::port(
+                &rights,
+                &version,
+                &code.as_str().to_lowercase(),
+            )?),
+            // Version 2.1 only exists as jurisdiction ports
+            None if version == Version::TwoOne => return Err(ParseError::MissingJurisdiction),
+            None => None,
+        };
+
+        Ok(License {
+            rights,
+            version,
+            jurisdiction,
+        })
+    }
+
+    /// Obtain the canonical URL of the license: `https`, no `www`, lower
+    /// case, with a trailing slash and without query or fragment.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # use cc_license::ParseError;
+    /// use cc_license::License;
+    ///
+    /// # fn run() -> Result<(), ParseError> {
+    /// let license = License::from_url("HTTP://www.creativecommons.org/licenses/BY-NC/3.0/DE?ref=x")?;
+    /// assert_eq!(license.url(), "https://creativecommons.org/licenses/by-nc/3.0/de/".to_string());
+    /// # Ok(())
+    /// # }
+    /// # run().unwrap();
+    /// ```
+    pub fn url(&self) -> String {
+        let path = if self.rights.is_public_domain_tool() {
+            "publicdomain"
+        } else {
+            "licenses"
+        };
+        let mut url = format!(
+            "https://creativecommons.org/{}/{}/{}/",
+            path,
+            self.rights.url_segment(),
+            self.version
+        );
+        if let Some(jurisdiction) = &self.jurisdiction {
+            url.push_str(jurisdiction.code());
+            url.push('/');
+        }
+        url
+    }
+
+    /// Obtain the code of the jurisdiction a license was ported to, as it
+    /// appears in the license URL, if any.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # use cc_license::ParseError;
+    /// use cc_license::License;
+    ///
+    /// # fn run() -> Result<(), ParseError> {
+    /// let ported = License::from_url("https://creativecommons.org/licenses/by/3.0/de/")?;
+    /// assert_eq!(ported.jurisdiction(), Some("de".to_string()));
+    /// let unported = License::from_url("https://creativecommons.org/licenses/by/3.0/")?;
+    /// assert_eq!(unported.jurisdiction(), None);
+    /// # Ok(())
+    /// # }
+    /// # run().unwrap();
+    /// ```
+    pub fn jurisdiction(&self) -> Option<String> {
+        self.jurisdiction.map(|j| j.code().to_string())
     }
 
     /// Obtain the abbreviated rights string from a license
@@ -130,16 +212,25 @@ impl License {
     /// # run().unwrap();
     /// ```
     pub fn short(&self) -> String {
-        format!("{} {}", self.rights, self.version)
+        match &self.jurisdiction {
+            Some(jurisdiction) => format!(
+                "{} {} {}",
+                self.rights,
+                self.version,
+                jurisdiction.code().to_uppercase()
+            ),
+            None => format!("{} {}", self.rights, self.version),
+        }
     }
 
     /// Whether the license is recognised as open.
     ///
     /// Currently every license this crate can parse is treated as open: all
     /// Creative Commons licenses, including the NonCommercial and
-    /// NoDerivatives variants, and CC0. This is a policy choice (Thoth, 2026-12-17),
-    /// made per license in one place so that licenses added later can be
-    /// marked not open.
+    /// NoDerivatives variants and the jurisdiction ports, CC0 and the Public
+    /// Domain Mark. This is a policy choice (Thoth, 2026-12-17), made per
+    /// license in one place so that licenses added later can be marked not
+    /// open.
     ///
     /// # Example
     ///
@@ -175,22 +266,20 @@ impl License {
     pub fn is_open_url(url: &str) -> bool {
         Self::from_url(url).is_ok_and(|license| license.is_open())
     }
-
-    fn check(&self) -> Result<(), ParseError> {
-        if self.rights == Rights::Zero && self.version != Version::One {
-            return Err(ParseError::InvalidPublicDomainVersion);
-        }
-        Ok(())
-    }
 }
 
 impl From<&License> for Nomenclature {
     fn from(license: &License) -> Self {
+        if let Some(jurisdiction) = &license.jurisdiction {
+            return Nomenclature::Ported(jurisdiction.name());
+        }
         match license.rights {
-            Rights::Zero => Nomenclature::Universal,
+            Rights::Zero | Rights::Mark => Nomenclature::Universal,
             _ => match license.version {
                 Version::One => Nomenclature::Generic,
                 Version::Two => Nomenclature::Generic,
+                // 2.1 only exists as ports, which return above
+                Version::TwoOne => Nomenclature::Generic,
                 Version::TwoFive => Nomenclature::Generic,
                 Version::Three => Nomenclature::Unported,
                 Version::Four => Nomenclature::International,
@@ -201,12 +290,19 @@ impl From<&License> for Nomenclature {
 
 impl fmt::Display for License {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The Public Domain Mark is a label, not a license
+        let kind = if self.rights == Rights::Mark {
+            ""
+        } else {
+            " license"
+        };
         write!(
             f,
-            "Creative Commons {} {} {} license ({}).",
+            "Creative Commons {} {} {}{} ({}).",
             self.rights_full(),
             self.version,
             Nomenclature::from(self),
+            kind,
             self.short(),
         )
     }
@@ -223,6 +319,7 @@ mod tests {
             License {
                 rights: Rights::By,
                 version: Version::Four,
+                jurisdiction: None,
             }
         );
         assert_eq!(
@@ -230,6 +327,7 @@ mod tests {
             License {
                 rights: Rights::ByNc,
                 version: Version::One,
+                jurisdiction: None,
             }
         );
         assert_eq!(
@@ -237,6 +335,7 @@ mod tests {
             License {
                 rights: Rights::ByNcSa,
                 version: Version::Four,
+                jurisdiction: None,
             }
         );
         assert_eq!(
@@ -244,6 +343,7 @@ mod tests {
             License {
                 rights: Rights::ByNcNd,
                 version: Version::Three,
+                jurisdiction: None,
             }
         );
         assert_eq!(
@@ -251,6 +351,7 @@ mod tests {
             License {
                 rights: Rights::Zero,
                 version: Version::One,
+                jurisdiction: None,
             }
         );
 
@@ -275,6 +376,7 @@ mod tests {
         let mut test_license = License {
             rights: Rights::By,
             version: Version::One,
+            jurisdiction: None,
         };
         assert_eq!(
             test_license.to_string(),
@@ -283,6 +385,7 @@ mod tests {
         test_license = License {
             rights: Rights::By,
             version: Version::Two,
+            jurisdiction: None,
         };
         assert_eq!(
             test_license.to_string(),
@@ -291,6 +394,7 @@ mod tests {
         test_license = License {
             rights: Rights::By,
             version: Version::TwoFive,
+            jurisdiction: None,
         };
         assert_eq!(
             test_license.to_string(),
@@ -299,6 +403,7 @@ mod tests {
         test_license = License {
             rights: Rights::By,
             version: Version::Three,
+            jurisdiction: None,
         };
         assert_eq!(
             test_license.to_string(),
@@ -307,6 +412,7 @@ mod tests {
         test_license = License {
             rights: Rights::By,
             version: Version::Four,
+            jurisdiction: None,
         };
         assert_eq!(
             test_license.to_string(),
@@ -315,6 +421,7 @@ mod tests {
         test_license = License {
             rights: Rights::ByNc,
             version: Version::Four,
+            jurisdiction: None,
         };
         assert_eq!(
             test_license.to_string(),
@@ -324,6 +431,7 @@ mod tests {
         test_license = License {
             rights: Rights::ByNd,
             version: Version::Four,
+            jurisdiction: None,
         };
         assert_eq!(
             test_license.to_string(),
@@ -333,6 +441,7 @@ mod tests {
         test_license = License {
             rights: Rights::BySa,
             version: Version::Four,
+            jurisdiction: None,
         };
         assert_eq!(
             test_license.to_string(),
@@ -342,16 +451,19 @@ mod tests {
         test_license = License {
             rights: Rights::ByNcSa,
             version: Version::Four,
+            jurisdiction: None,
         };
         assert_eq!(test_license.to_string(), "Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International license (CC BY-NC-SA 4.0).".to_string());
         test_license = License {
             rights: Rights::ByNcNd,
             version: Version::Four,
+            jurisdiction: None,
         };
         assert_eq!(test_license.to_string(), "Creative Commons Attribution-NonCommercial-NoDerivatives 4.0 International license (CC BY-NC-ND 4.0).".to_string());
         test_license = License {
             rights: Rights::Zero,
             version: Version::One,
+            jurisdiction: None,
         };
         assert_eq!(
             test_license.to_string(),
@@ -398,9 +510,121 @@ mod tests {
             "https://creativecommons.org/licenses/by/9.9/",
             "https://creativecommons.org/publicdomain/zero/4.0/",
             "https://creativecommons.org/licenses/by/4.0/extra",
+            "https://creativecommons.org/licenses/by/4.0/extra/more",
             "https://creativecommons.org.evil.example/licenses/by/4.0/",
         ] {
             assert!(!License::is_open_url(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn jurisdiction_ports() {
+        let license =
+            License::from_url("https://creativecommons.org/licenses/by-nc-nd/3.0/es/").unwrap();
+        assert_eq!(license.jurisdiction(), Some("es".to_string()));
+        assert_eq!(license.short(), "CC BY-NC-ND 3.0 ES");
+        assert_eq!(license.rights(), "CC BY-NC-ND");
+        assert_eq!(license.version(), "3.0");
+        assert_eq!(
+            license.to_string(),
+            "Creative Commons Attribution-NonCommercial-NoDerivatives 3.0 Spain license (CC BY-NC-ND 3.0 ES)."
+        );
+        assert!(license.is_open());
+
+        let license = License::from_url("http://creativecommons.org/licenses/by/2.0/UK").unwrap();
+        assert_eq!(
+            license.url(),
+            "https://creativecommons.org/licenses/by/2.0/uk/"
+        );
+        assert_eq!(
+            license.to_string(),
+            "Creative Commons Attribution 2.0 UK: England & Wales license (CC BY 2.0 UK)."
+        );
+
+        let license =
+            License::from_url("https://creativecommons.org/licenses/by/3.0/igo/").unwrap();
+        assert_eq!(license.short(), "CC BY 3.0 IGO");
+
+        let license =
+            License::from_url("https://creativecommons.org/licenses/by-sa/2.1/jp/").unwrap();
+        assert_eq!(license.short(), "CC BY-SA 2.1 JP");
+
+        assert_eq!(
+            License::from_url("https://creativecommons.org/licenses/by/2.5/de/"),
+            Err(ParseError::InvalidJurisdiction)
+        );
+        assert_eq!(
+            License::from_url("https://creativecommons.org/licenses/by/4.0/deed.en"),
+            Err(ParseError::InvalidJurisdiction)
+        );
+        assert_eq!(
+            License::from_url("https://creativecommons.org/licenses/by/2.1/"),
+            Err(ParseError::MissingJurisdiction)
+        );
+        assert_eq!(
+            License::from_url("https://creativecommons.org/licenses/by/3.0/de/extra"),
+            Err(ParseError::InvalidUrl)
+        );
+    }
+
+    #[test]
+    fn public_domain_mark() {
+        let license =
+            License::from_url("https://creativecommons.org/publicdomain/mark/1.0/").unwrap();
+        assert_eq!(license.short(), "PDM 1.0");
+        assert_eq!(license.rights_full(), "Public Domain Mark");
+        assert_eq!(
+            license.to_string(),
+            "Creative Commons Public Domain Mark 1.0 Universal (PDM 1.0)."
+        );
+        assert_eq!(
+            license.url(),
+            "https://creativecommons.org/publicdomain/mark/1.0/"
+        );
+        assert!(license.is_open());
+        // The mark is not CC0
+        assert_ne!(
+            license,
+            License::from_url("https://creativecommons.org/publicdomain/zero/1.0/").unwrap()
+        );
+        assert_eq!(
+            License::from_url("https://creativecommons.org/publicdomain/mark/2.0/"),
+            Err(ParseError::InvalidPublicDomainVersion)
+        );
+    }
+
+    #[test]
+    fn public_domain_tools_and_licenses_keep_their_paths() {
+        for url in [
+            "https://creativecommons.org/licenses/zero/1.0/",
+            "https://creativecommons.org/licenses/mark/1.0/",
+            "https://creativecommons.org/publicdomain/by/4.0/",
+        ] {
+            assert_eq!(
+                License::from_url(url),
+                Err(ParseError::InvalidPublicDomainPath),
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn canonical_url() {
+        for (given, canonical) in [
+            (
+                "https://creativecommons.org/licenses/by/4.0/",
+                "https://creativecommons.org/licenses/by/4.0/",
+            ),
+            (
+                "HTTP://WWW.CreativeCommons.org/licenses/BY-NC-SA/4.0?ref=chooser#x",
+                "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+            ),
+            (
+                "http://creativecommons.org/publicdomain/zero/1.0",
+                "https://creativecommons.org/publicdomain/zero/1.0/",
+            ),
+        ] {
+            assert_eq!(License::from_url(given).unwrap().url(), canonical);
         }
     }
 
@@ -409,26 +633,31 @@ mod tests {
         let mut test_license = License {
             rights: Rights::By,
             version: Version::One,
+            jurisdiction: None,
         };
         assert_eq!(Nomenclature::from(&test_license), Nomenclature::Generic);
         test_license = License {
             rights: Rights::By,
             version: Version::Two,
+            jurisdiction: None,
         };
         assert_eq!(Nomenclature::from(&test_license), Nomenclature::Generic);
         test_license = License {
             rights: Rights::By,
             version: Version::TwoFive,
+            jurisdiction: None,
         };
         assert_eq!(Nomenclature::from(&test_license), Nomenclature::Generic);
         test_license = License {
             rights: Rights::By,
             version: Version::Three,
+            jurisdiction: None,
         };
         assert_eq!(Nomenclature::from(&test_license), Nomenclature::Unported);
         test_license = License {
             rights: Rights::By,
             version: Version::Four,
+            jurisdiction: None,
         };
         assert_eq!(
             Nomenclature::from(&test_license),
@@ -437,6 +666,7 @@ mod tests {
         test_license = License {
             rights: Rights::Zero,
             version: Version::One,
+            jurisdiction: None,
         };
         assert_eq!(Nomenclature::from(&test_license), Nomenclature::Universal);
     }
