@@ -6,6 +6,8 @@ pub(crate) enum Nomenclature {
     Unported,
     International,
     Universal,
+    /// A jurisdiction port, named after its jurisdiction
+    Ported(&'static str),
 }
 
 impl fmt::Display for Nomenclature {
@@ -15,6 +17,7 @@ impl fmt::Display for Nomenclature {
             Nomenclature::Unported => "Unported",
             Nomenclature::International => "International",
             Nomenclature::Universal => "Universal",
+            Nomenclature::Ported(name) => name,
         };
         write!(f, "{}", nomenclature)
     }
@@ -38,6 +41,10 @@ mod tests {
         assert_eq!(
             format!("{}", Nomenclature::Universal),
             "Universal".to_string()
+        );
+        assert_eq!(
+            format!("{}", Nomenclature::Ported("Germany")),
+            "Germany".to_string()
         );
     }
 }
