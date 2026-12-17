@@ -8,6 +8,7 @@ use crate::nomenclature::Nomenclature;
 use crate::rights::Rights;
 use crate::version::Version;
 use regex::Regex;
+use std::fmt;
 use std::str::FromStr;
 
 const CC_REGEX: &str = r"^https?://(www\.)?creativecommons\.org/(licenses|publicdomain)/(?P<rights>[^/]+)/(?P<version>[^/]+)/?$";
@@ -190,9 +191,10 @@ impl From<&License> for Nomenclature {
     }
 }
 
-impl ToString for License {
-    fn to_string(&self) -> String {
-        format!(
+impl fmt::Display for License {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
             "Creative Commons {} {} {} license ({}).",
             self.rights_full(),
             self.version,
