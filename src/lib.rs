@@ -8,9 +8,16 @@ use crate::nomenclature::Nomenclature;
 use crate::rights::Rights;
 use crate::version::Version;
 use regex::Regex;
+use std::fmt;
 use std::str::FromStr;
+use std::sync::OnceLock;
 
-const CC_REGEX: &str = r"^https?://(www\.)?creativecommons\.org/(licenses|publicdomain)/(?P<rights>[^/]+)/(?P<version>[^/]+)/?$";
+const CC_REGEX: &str = r"(?i)^https?://(www\.)?creativecommons\.org/(licenses|publicdomain)/(?P<rights>[^/?#]+)/(?P<version>[^/?#]+)/?([?#].*)?$";
+
+fn cc_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(CC_REGEX).unwrap())
+}
 
 #[derive(Debug, PartialEq)]
 pub struct License {
@@ -35,16 +42,15 @@ impl License {
     /// # run().unwrap();
     /// ```
     pub fn from_url(url: &str) -> Result<Self, ParseError> {
-        let re = Regex::new(CC_REGEX).unwrap();
-        let captures = re.captures(url).ok_or(ParseError::InvalidUrl)?;
+        let captures = cc_regex().captures(url).ok_or(ParseError::InvalidUrl)?;
         let rights = captures
             .name("rights")
             .ok_or(ParseError::InvalidUrl)
-            .and_then(|r| Rights::from_str(r.as_str()))?;
+            .and_then(|r| Rights::from_str(&r.as_str().to_lowercase()))?;
         let version = captures
             .name("version")
             .ok_or(ParseError::InvalidUrl)
-            .and_then(|v| Version::from_str(v.as_str()))?;
+            .and_then(|v| Version::from_str(&v.as_str().to_lowercase()))?;
 
         let license = License { rights, version };
         license.check()?;
@@ -127,6 +133,49 @@ impl License {
         format!("{} {}", self.rights, self.version)
     }
 
+    /// Whether the license is recognised as open.
+    ///
+    /// Currently every license this crate can parse is treated as open: all
+    /// Creative Commons licenses, including the NonCommercial and
+    /// NoDerivatives variants, and CC0. This is a policy choice (Thoth, 2026-12-17),
+    /// made per license in one place so that licenses added later can be
+    /// marked not open.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # use cc_license::ParseError;
+    /// use cc_license::License;
+    ///
+    /// # fn run() -> Result<(), ParseError> {
+    /// let license = License::from_url("https://creativecommons.org/licenses/by-nc-nd/4.0/")?;
+    /// assert!(license.is_open());
+    /// # Ok(())
+    /// # }
+    /// # run().unwrap();
+    /// ```
+    pub fn is_open(&self) -> bool {
+        self.rights.is_open()
+    }
+
+    /// Whether a license URL is recognised as an open license.
+    ///
+    /// Returns `false` for anything `from_url` rejects, including an empty
+    /// string, a non-Creative Commons URL and an unsupported version. `false`
+    /// means the URL is not recognised, not that the license is restricted.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use cc_license::License;
+    ///
+    /// assert!(License::is_open_url("https://creativecommons.org/publicdomain/zero/1.0/"));
+    /// assert!(!License::is_open_url("https://example.org/licence"));
+    /// ```
+    pub fn is_open_url(url: &str) -> bool {
+        Self::from_url(url).is_ok_and(|license| license.is_open())
+    }
+
     fn check(&self) -> Result<(), ParseError> {
         if self.rights == Rights::Zero && self.version != Version::One {
             return Err(ParseError::InvalidPublicDomainVersion);
@@ -150,9 +199,10 @@ impl From<&License> for Nomenclature {
     }
 }
 
-impl ToString for License {
-    fn to_string(&self) -> String {
-        format!(
+impl fmt::Display for License {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
             "Creative Commons {} {} {} license ({}).",
             self.rights_full(),
             self.version,
@@ -307,6 +357,51 @@ mod tests {
             test_license.to_string(),
             "Creative Commons CC0 1.0 Universal license (CC0 1.0).".to_string()
         );
+    }
+
+    #[test]
+    fn open_licenses() {
+        for url in [
+            "https://creativecommons.org/licenses/by/4.0/",
+            "https://creativecommons.org/licenses/by-sa/3.0",
+            "https://creativecommons.org/licenses/by-nd/2.5/",
+            "https://creativecommons.org/licenses/by-nc/4.0/",
+            "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+            "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+            "https://creativecommons.org/publicdomain/zero/1.0/",
+        ] {
+            assert!(License::is_open_url(url), "{url}");
+            assert!(License::from_url(url).unwrap().is_open(), "{url}");
+        }
+    }
+
+    #[test]
+    fn url_matching_ignores_case_query_and_fragment() {
+        for url in [
+            "HTTPS://CreativeCommons.org/licenses/BY/4.0/",
+            "https://creativecommons.org/licenses/by/4.0/?ref=chooser-v1",
+            "https://creativecommons.org/licenses/by/4.0#section",
+            "http://www.creativecommons.org/licenses/by-nc/4.0",
+        ] {
+            assert!(License::is_open_url(url), "{url}");
+        }
+        let license =
+            License::from_url("HTTPS://creativecommons.org/licenses/By-Sa/4.0/?x=1").unwrap();
+        assert_eq!(license.short(), "CC BY-SA 4.0");
+    }
+
+    #[test]
+    fn unrecognised_urls_are_not_open() {
+        for url in [
+            "",
+            "https://example.org/licence",
+            "https://creativecommons.org/licenses/by/9.9/",
+            "https://creativecommons.org/publicdomain/zero/4.0/",
+            "https://creativecommons.org/licenses/by/4.0/extra",
+            "https://creativecommons.org.evil.example/licenses/by/4.0/",
+        ] {
+            assert!(!License::is_open_url(url), "{url}");
+        }
     }
 
     #[test]
