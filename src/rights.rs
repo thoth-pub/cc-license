@@ -14,6 +14,20 @@ pub(crate) enum Rights {
 }
 
 impl Rights {
+    /// Whether the licence is open. Exhaustive on purpose: adding a licence
+    /// to the crate forces an explicit decision here.
+    pub(crate) fn is_open(&self) -> bool {
+        match self {
+            Rights::By
+            | Rights::BySa
+            | Rights::ByNd
+            | Rights::ByNc
+            | Rights::ByNcSa
+            | Rights::ByNcNd
+            | Rights::Zero => true,
+        }
+    }
+
     pub(crate) fn full_text(&self) -> &str {
         match self {
             Rights::By => "Attribution",

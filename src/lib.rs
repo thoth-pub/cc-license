@@ -127,6 +127,46 @@ impl License {
         format!("{} {}", self.rights, self.version)
     }
 
+    /// Whether the license is recognised as open.
+    ///
+    /// Currently every license this crate can parse (all Creative Commons
+    /// licenses, including the NonCommercial and NoDerivatives variants, and
+    /// CC0) is open. Licenses added later may not be. A URL the crate cannot parse is not recognised, so it is not open.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # use cc_license::ParseError;
+    /// use cc_license::License;
+    ///
+    /// # fn run() -> Result<(), ParseError> {
+    /// let license = License::from_url("https://creativecommons.org/licenses/by-nc-nd/4.0/")?;
+    /// assert!(license.is_open());
+    /// # Ok(())
+    /// # }
+    /// # run().unwrap();
+    /// ```
+    pub fn is_open(&self) -> bool {
+        self.rights.is_open()
+    }
+
+    /// Whether a license URL is recognised as an open license.
+    ///
+    /// Returns `false` for anything `from_url` rejects, including an empty
+    /// string, a non-Creative Commons URL and an unsupported version.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use cc_license::License;
+    ///
+    /// assert!(License::is_open_url("https://creativecommons.org/publicdomain/zero/1.0/"));
+    /// assert!(!License::is_open_url("https://example.org/licence"));
+    /// ```
+    pub fn is_open_url(url: &str) -> bool {
+        Self::from_url(url).is_ok_and(|license| license.is_open())
+    }
+
     fn check(&self) -> Result<(), ParseError> {
         if self.rights == Rights::Zero && self.version != Version::One {
             return Err(ParseError::InvalidPublicDomainVersion);
@@ -307,6 +347,34 @@ mod tests {
             test_license.to_string(),
             "Creative Commons CC0 1.0 Universal license (CC0 1.0).".to_string()
         );
+    }
+
+    #[test]
+    fn open_licenses() {
+        for url in [
+            "https://creativecommons.org/licenses/by/4.0/",
+            "https://creativecommons.org/licenses/by-sa/3.0",
+            "https://creativecommons.org/licenses/by-nd/2.5/",
+            "https://creativecommons.org/licenses/by-nc/4.0/",
+            "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+            "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+            "https://creativecommons.org/publicdomain/zero/1.0/",
+        ] {
+            assert!(License::is_open_url(url), "{url}");
+            assert!(License::from_url(url).unwrap().is_open(), "{url}");
+        }
+    }
+
+    #[test]
+    fn unrecognised_urls_are_not_open() {
+        for url in [
+            "",
+            "https://example.org/licence",
+            "https://creativecommons.org/licenses/by/9.9/",
+            "https://creativecommons.org/publicdomain/zero/4.0/",
+        ] {
+            assert!(!License::is_open_url(url), "{url}");
+        }
     }
 
     #[test]
