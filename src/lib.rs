@@ -14,7 +14,9 @@ use std::fmt;
 use std::str::FromStr;
 use std::sync::OnceLock;
 
-const CC_REGEX: &str = r"(?i)^https?://(www\.)?creativecommons\.org/(?P<path>licenses|publicdomain)/(?P<rights>[^/?#]+)/(?P<version>[^/?#]+)(/(?P<jurisdiction>[^/?#]+))?/?([?#].*)?$";
+// ASCII-only case folding (`-u`): Unicode folding would let lookalike letters
+// such as U+017F (long s) or U+212A (Kelvin sign) match the host and path.
+const CC_REGEX: &str = r"^(?i-u:https?://(www\.)?creativecommons\.org/(?P<path>licenses|publicdomain))/(?P<rights>[^/?#]+)/(?P<version>[^/?#]+)(/(?P<jurisdiction>[^/?#]+))?/?([?#].*)?$";
 
 fn cc_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -49,11 +51,11 @@ impl License {
         let rights = captures
             .name("rights")
             .ok_or(ParseError::InvalidUrl)
-            .and_then(|r| Rights::from_str(&r.as_str().to_lowercase()))?;
+            .and_then(|r| Rights::from_str(&r.as_str().to_ascii_lowercase()))?;
         let version = captures
             .name("version")
             .ok_or(ParseError::InvalidUrl)
-            .and_then(|v| Version::from_str(&v.as_str().to_lowercase()))?;
+            .and_then(|v| Version::from_str(&v.as_str().to_ascii_lowercase()))?;
 
         let public_domain_path = captures
             .name("path")
@@ -68,7 +70,7 @@ impl License {
             Some(code) => Some(Jurisdiction::port(
                 &rights,
                 &version,
-                &code.as_str().to_lowercase(),
+                &code.as_str().to_ascii_lowercase(),
             )?),
             // Version 2.1 only exists as jurisdiction ports
             None if version == Version::TwoOne => return Err(ParseError::MissingJurisdiction),
@@ -514,6 +516,34 @@ mod tests {
             "https://creativecommons.org.evil.example/licenses/by/4.0/",
         ] {
             assert!(!License::is_open_url(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn lookalike_letters_are_rejected() {
+        for url in [
+            "https://creativecommon\u{17f}.org/licenses/by/4.0/",
+            "http\u{17f}://creativecommons.org/licenses/by/4.0/",
+            "https://creativecommons.org/licen\u{17f}es/by/4.0/",
+            "https://creativecommons.org/licenses/by/2.0/u\u{212a}/",
+            "https://creativecommons.org/publicdomain/mar\u{212a}/1.0/",
+        ] {
+            assert!(License::from_url(url).is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn port_names() {
+        for (url, name) in [
+            ("by/3.0/de/", "Creative Commons Attribution 3.0 Germany license (CC BY 3.0 DE)."),
+            ("by-sa/2.5/scotland/", "Creative Commons Attribution-ShareAlike 2.5 UK: Scotland license (CC BY-SA 2.5 SCOTLAND)."),
+            ("by-nc/3.0/igo/", "Creative Commons Attribution-NonCommercial 3.0 IGO license (CC BY-NC 3.0 IGO)."),
+            ("by-nd/1.0/nl/", "Creative Commons Attribution-NoDerivatives 1.0 Netherlands license (CC BY-ND 1.0 NL)."),
+            ("by-nc-sa/2.1/au/", "Creative Commons Attribution-NonCommercial-ShareAlike 2.1 Australia license (CC BY-NC-SA 2.1 AU)."),
+        ] {
+            let license =
+                License::from_url(&format!("https://creativecommons.org/licenses/{url}")).unwrap();
+            assert_eq!(license.to_string(), name);
         }
     }
 
