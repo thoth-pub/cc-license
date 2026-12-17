@@ -130,9 +130,11 @@ impl License {
 
     /// Whether the license is recognised as open.
     ///
-    /// Currently every license this crate can parse (all Creative Commons
-    /// licenses, including the NonCommercial and NoDerivatives variants, and
-    /// CC0) is open. Licenses added later may not be. A URL the crate cannot parse is not recognised, so it is not open.
+    /// Currently every license this crate can parse is treated as open: all
+    /// Creative Commons licenses, including the NonCommercial and
+    /// NoDerivatives variants, and CC0. This is a policy choice (Thoth, 2026-12-17),
+    /// made per license in one place so that licenses added later can be
+    /// marked not open.
     ///
     /// # Example
     ///
@@ -154,7 +156,8 @@ impl License {
     /// Whether a license URL is recognised as an open license.
     ///
     /// Returns `false` for anything `from_url` rejects, including an empty
-    /// string, a non-Creative Commons URL and an unsupported version.
+    /// string, a non-Creative Commons URL and an unsupported version. `false`
+    /// means the URL is not recognised, not that the license is restricted.
     ///
     /// # Example
     ///

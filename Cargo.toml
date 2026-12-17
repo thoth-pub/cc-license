@@ -7,6 +7,7 @@ license = "MIT"
 description = "Creative Commons license parser"
 repository = "https://github.com/thoth-pub/cc-license"
 readme = "README.md"
+rust-version = "1.70"
 
 [dependencies]
 regex = { version = "1" }
